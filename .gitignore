@@ -1,0 +1,12 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Knowledge bases built while testing (papers are copyrighted; index is rebuildable)
+.paperkb/
+sample_papers/
+*.pdf
