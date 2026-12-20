@@ -1,0 +1,100 @@
+{
+  "about": "Retrieval test on the 17 RCA papers in ~/paperkb-test. Every answer and page was checked against the PDF text (pypdf, 20 Dec 2026). 'pages' lists every page where the answer is stated; a hit on any of them counts. Questions are reworded on purpose so they don't copy the paper's wording.",
+  "questions": [
+    {
+      "question": "Which model did best on the OpenRCA benchmark, and what share of the failures could it solve?",
+      "paper_id": "iclr-2025-openrca-can-large-language-mod",
+      "pages": [
+        1,
+        2,
+        7
+      ],
+      "answer": "Claude 3.5 with RCA-agent solved only 11.34% of failure cases."
+    },
+    {
+      "question": "How many kinds of injected faults does RCAEval include, and how are they grouped?",
+      "paper_id": "rcaeval-arxiv",
+      "pages": [
+        2,
+        3
+      ],
+      "answer": "11 fault types: 4 resource, 2 network and 5 code-level faults."
+    },
+    {
+      "question": "When a new incident arrives, how does RCACopilot decide which diagnostic workflow to run?",
+      "paper_id": "rcacopilot-microsoft-research-page",
+      "pages": [
+        1,
+        2,
+        6
+      ],
+      "answer": "It matches the incident to a predefined incident handler by its alert type; each handler is a workflow of actions that collects diagnostic information."
+    },
+    {
+      "question": "Which base language model and hardware does RCAgent run on, instead of a GPT model?",
+      "paper_id": "rcagent-arxiv",
+      "pages": [
+        5
+      ],
+      "answer": "Vicuna-13B-V1.5-16K with a vLLM backend on a single NVIDIA A100 (80 GB) GPU."
+    },
+    {
+      "question": "What kind of generative model does TAMO use to bring logs, traces and metrics into one representation?",
+      "paper_id": "tamofine-grained-root-cause-analysis-via",
+      "pages": [
+        2,
+        3,
+        4,
+        8
+      ],
+      "answer": "A dual-branch (collaborative) diffusion model, one branch conditioned on log patterns and one on temporal features."
+    },
+    {
+      "question": "How does MicroRCA-Agent spot abnormal traces?",
+      "paper_id": "microrca-agent-arxiv",
+      "pages": [
+        1,
+        2,
+        3
+      ],
+      "answer": "A dual approach: Isolation Forest on trace durations plus status code checking."
+    },
+    {
+      "question": "How does DiagFusion turn the events extracted from logs and traces into vectors?",
+      "paper_id": "robust-failure-diagnosis-of-microservice",
+      "pages": [
+        5
+      ],
+      "answer": "It trains a fastText model on event sequences to produce event embeddings."
+    },
+    {
+      "question": "What do Soldani and Brogi say is still missing when a technique reports a root cause to the operator?",
+      "paper_id": "soldani-and-brogi-survey-acm",
+      "pages": [
+        27,
+        31,
+        32,
+        33,
+        34
+      ],
+      "answer": "Explainability (why a root cause was identified or ranked higher) and recommended countermeasures; both are open challenges."
+    },
+    {
+      "question": "Why does LasRCA pair a small classifier with an LLM rather than using the LLM alone?",
+      "paper_id": "the-potential-of-one-shot-failure-root-c",
+      "pages": [
+        1,
+        2
+      ],
+      "answer": "Relying entirely on LLMs is too costly; a low-cost small classifier plus a reasoning-capable LLM trades off effectiveness and cost, in a one-shot setting with one example per fault type."
+    },
+    {
+      "question": "Does Nezha perform equally well on every dataset it was tested on?",
+      "paper_id": "toward-in-depth-root-cause-localization",
+      "pages": [
+        5
+      ],
+      "answer": "No: MRR 90.37% on Augmented-TrainTicket but 9.42% on AIOPS 2022 and 0.56% on RCAEval (as reported by the RCLAgent paper)."
+    }
+  ]
+}
