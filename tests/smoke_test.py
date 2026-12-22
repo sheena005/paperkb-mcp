@@ -108,6 +108,25 @@ async def main(project: str) -> int:
             offc = payload(await s.call_tool("check_against_papers", {"description": "how to make pizza dough"}))
             if off["search_mode"] == "hybrid":
                 assert not offc["may_support"] and not offc["may_conflict"], offc
+
+            # Folder linking: started the way setup registers it (no --project, cwd = a subfolder of
+            # the project) it finds this project; started in a folder without .paperkb it refuses.
+            sub = os.path.join(project, "subdir")
+            os.makedirs(sub, exist_ok=True)
+            base = {k: v for k, v in os.environ.items() if k != "PAPERKB_PROJECT"}
+            for cwd, expect in ((sub, True), (os.path.dirname(os.path.abspath(project)), False)):
+                p2 = StdioServerParameters(command=exe or sys.executable,
+                                           args=["serve"] if exe else ["-m", "paperkb", "serve"], cwd=cwd, env=base)
+                async with stdio_client(p2) as (r2, w2):
+                    async with ClientSession(r2, w2) as s2:
+                        await s2.initialize()
+                        res = await s2.call_tool("list_papers", {})
+                        if expect:
+                            assert payload(res)["count"] == 2 and os.path.samefile(payload(res)["project"], project)
+                        else:
+                            assert getattr(res, "is_error", False) or getattr(res, "isError", False), "no .paperkb here, should refuse"
+                            assert "paperkb setup" in res.content[0].text, res.content[0].text
+            print("folder linking: found from a subfolder, refused outside any project")
             return failures
 
 

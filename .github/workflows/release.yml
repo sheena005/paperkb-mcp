@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: |
           ${{ matrix.src }} --version
-          mkdir demo
+          mkdir -p demo/.paperkb
           # doctor starts the server like an agent would and fails unless all five tools are listed
           PAPERKB_DISABLE_EMBEDDINGS=1 ${{ matrix.src }} doctor --project demo
       - run: cp "${{ matrix.src }}" "${{ matrix.asset }}"

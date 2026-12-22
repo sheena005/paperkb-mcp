@@ -82,7 +82,9 @@ def _run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess
 
 
 def register(agent: str, agent_path: str, project: Path) -> tuple[bool, str]:
-    serve = [*server_command(), "serve", "--project", str(project)]
+    # No --project: the server finds .paperkb/ from the folder the agent opened, so one
+    # registration serves every set-up project and no other folder.
+    serve = [*server_command(), "serve"]
     if agent == "claude":
         # Local scope = this project only, kept in the user's own Claude Code config.
         _run([agent_path, "mcp", "remove", SERVER_NAME, "-s", "local"], cwd=project)  # fine if absent
@@ -94,27 +96,38 @@ def register(agent: str, agent_path: str, project: Path) -> tuple[bool, str]:
 
 # ---------- checks ----------
 
-async def _list_tools(project: Path) -> list[str]:
+async def _probe(project: Path) -> tuple[list[str], str]:
     from mcp.client.session import ClientSession
     from mcp.client.stdio import StdioServerParameters, stdio_client
 
     cmd = server_command()
-    params = StdioServerParameters(command=cmd[0], args=[*cmd[1:], "serve", "--project", str(project)],
-                                   env={**os.environ, "PAPERKB_DISABLE_EMBEDDINGS": "1"})
+    env = {k: v for k, v in os.environ.items() if k != "PAPERKB_PROJECT"}
+    # Started the way an agent does it: in the project folder, without --project.
+    params = StdioServerParameters(command=cmd[0], args=[*cmd[1:], "serve"], cwd=str(project),
+                                   env={**env, "PAPERKB_DISABLE_EMBEDDINGS": "1"})
     async with stdio_client(params) as (r, w):
         async with ClientSession(r, w) as s:
             await s.initialize()
-            return [t.name for t in (await s.list_tools()).tools]
+            tools = [t.name for t in (await s.list_tools()).tools]
+            res = await s.call_tool("list_papers", {})
+            data = getattr(res, "structured_content", None) or getattr(res, "structuredContent", None)
+            if not data:
+                import json
+                data = json.loads(res.content[0].text)
+            return tools, data.get("project", "")
 
 
 def check_server(project: Path) -> tuple[bool, str]:
-    """Start the server the way an agent will and ask it for its tools."""
+    """Start the server the way an agent will (in the project folder) and ask for its tools
+    and which project it picked. Needs <project>/.paperkb to exist."""
     try:
-        tools = asyncio.run(asyncio.wait_for(_list_tools(project), 90))
+        tools, found = asyncio.run(asyncio.wait_for(_probe(project), 90))
     except Exception as e:
         return False, f"{e.__class__.__name__}: {e}"
     need = {"add_papers", "list_papers", "search_papers", "get_paper_brief", "check_against_papers"}
-    return need <= set(tools), ", ".join(tools)
+    if Path(found).resolve() != project:
+        return False, f"server picked '{found}' instead of {project}"
+    return need <= set(tools), f"{', '.join(tools)}; knowledge base: {found}"
 
 
 def fetch_model() -> tuple[bool, str]:
@@ -127,6 +140,48 @@ def fetch_model() -> tuple[bool, str]:
 
 
 # ---------- commands ----------
+
+def me() -> str:
+    """How the student can run this program again: the exe's path, or `paperkb` from a pip install."""
+    return f'"{Path(sys.executable).resolve()}"' if getattr(sys, "frozen", False) else "paperkb"
+
+
+def next_steps(project: Path, targets: list[str], papers_added: bool, problems: int) -> str:
+    """The last screen of setup: what to do now, in order, with prompts to copy."""
+    names = " or ".join(AGENTS[k] for k in targets)
+    launch = " / ".join(f"`{k}`" for k in targets)
+    line = "=" * 64
+    head = "SETUP COMPLETE" if not problems else "SETUP FINISHED WITH PROBLEMS (scroll up for the FAILED lines)"
+    steps = [
+        f"Open {names} inside your project folder (restart it if it was already open):\n"
+        f"       cd \"{project}\"   then run {launch}",
+        ("Your papers are loaded." if papers_added else
+         "Put your reference PDFs in a folder (for example a `papers` folder in your project), then tell the agent:\n"
+         '       "Add the PDFs in the papers folder to the knowledge base."')
+        + f"\n       (Big folders can take a few minutes. You can also run:  {me()} add <folder>)",
+        'Check it works:  "List the papers in the knowledge base."',
+    ]
+    body = "\n".join(f"  {i}. {t}" for i, t in enumerate(steps, 1))
+    return f"""
+{line}
+  {head}
+{line}
+{body}
+
+Things to ask once your papers are in:
+  - "Summarize <paper> using get_paper_brief."
+  - "What are the limitations and future work of each paper?"
+  - "Check this design against my papers: <describe your model, dataset, settings>."
+  - "Does my code contradict any paper? Quote the page."
+
+Good to know:
+  - Answers cite the paper and page. If the papers don't cover something, the agent should say so.
+  - Everything stays on this computer. Nothing is uploaded and no API key is needed.
+  - The tool works only in project folders where you ran setup. For another project, open a terminal
+    in that folder and run:  {me()} setup
+  - Something wrong? Run:  {me()} doctor   (it checks the agent, the server and the search model).
+{line}"""
+
 
 def cmd_setup(a: argparse.Namespace) -> int:
     project = Path(a.project or os.getcwd()).expanduser().resolve()
@@ -148,7 +203,8 @@ def cmd_setup(a: argparse.Namespace) -> int:
         out("\nNo supported agent found (looked for 'claude' and 'agy'). Install one and run this again.")
         return 1
 
-    out("\n1/4 Checking the server starts ...")
+    (project / ".paperkb").mkdir(exist_ok=True)  # the marker that links this folder to the tool
+    out("\n1/4 Checking the server starts in this folder ...")
     ok, info = check_server(project)
     out(f"  {'OK' if ok else 'FAILED'}: {info}")
     if not ok:
@@ -182,9 +238,7 @@ def cmd_setup(a: argparse.Namespace) -> int:
     else:
         out('\n4/4 No papers folder given. Later, ask your agent: "Add the PDFs in <folder> to the knowledge base."')
 
-    names = " and ".join(AGENTS[k] for k in targets)
-    out(f"\n{'Done' if not problems else 'Finished with problems'}. Restart {names} in {project}, then try:")
-    out('  "List the papers in the knowledge base."')
+    out(next_steps(project, targets, bool(a.papers), problems))
     return 1 if problems else 0
 
 
@@ -198,17 +252,22 @@ def cmd_doctor(a: argparse.Namespace) -> int:
             r = _run([found[k], "mcp", "list"], cwd=project)
             line = next((x for x in (r.stdout + r.stderr).splitlines() if SERVER_NAME in x), None)
             out(f"     registered: {line.strip() if line else 'no'}")
-    ok, info = check_server(project)
+    from .server import find_project
+
+    here = find_project(project)
+    out(f"  knowledge base for {project}: {here if here else 'none (run setup here)'}")
+    if here is None:
+        return 1
+    ok, info = check_server(here)
     out(f"  server starts: {'OK' if ok else 'FAILED'} ({info})")
     ok2, msg = fetch_model()
     out(f"  search model: {'OK' if ok2 else 'NOT AVAILABLE'} ({msg})")
-    out(f"  knowledge base in {project}: {'found' if (project / '.paperkb' / 'kb.sqlite').exists() else 'none yet'}")
     return 0 if ok else 1
 
 
 def _pause() -> None:
     if sys.platform == "win32" and getattr(sys, "frozen", False):  # keep a double-clicked window open
-        input("\nPress Enter to close.")
+        input("\nPress Enter to close this window.")
 
 
 def wizard() -> int:

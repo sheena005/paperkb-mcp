@@ -17,6 +17,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from .store import KnowledgeBase
 
@@ -43,10 +44,30 @@ _kb: KnowledgeBase | None = None
 _lock = threading.RLock()
 
 
+def find_project(start: str | Path | None = None) -> Path | None:
+    """The project folder: --project / PAPERKB_PROJECT if given, else the nearest folder at or
+    above `start` (default: the folder the agent opened) that holds a .paperkb/ folder.
+    None if there is none, so a repo that was never set up never sees another project's papers."""
+    if os.environ.get("PAPERKB_PROJECT"):
+        return Path(os.environ["PAPERKB_PROJECT"])
+    here = Path(start or os.getcwd()).resolve()
+    for d in (here, *here.parents):
+        if (d / ".paperkb").is_dir():
+            return d
+    return None
+
+
 def kb() -> KnowledgeBase:
     global _kb
     if _kb is None:
-        _kb = KnowledgeBase(os.environ.get("PAPERKB_PROJECT", os.getcwd()))
+        root = find_project()
+        if root is None:
+            raise ToolError(  # shown to the model as-is
+                f"No paper knowledge base for this folder ({os.getcwd()}). paperkb only works in projects that were "
+                "set up. Ask the student to run `paperkb setup` in their project folder, then restart the agent. "
+                "Do not answer from memory as if papers had been checked."
+            )
+        _kb = KnowledgeBase(root)
     return _kb
 
 
@@ -138,7 +159,8 @@ def check_against_papers(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="paperkb-mcp", description=__doc__.splitlines()[0])
-    parser.add_argument("--project", help="project folder that holds (or will hold) .paperkb/; default: current folder")
+    parser.add_argument("--project", help="project folder that holds (or will hold) .paperkb/; default: the nearest folder "
+                                          "at or above the current one that has a .paperkb/ folder")
     parser.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
     parser.add_argument("--add", nargs="+", metavar="PATH",
                         help="index these PDFs or folders into the project, print a summary and exit "
@@ -147,6 +169,8 @@ def main(argv: list[str] | None = None) -> None:
     if args.project:
         os.environ["PAPERKB_PROJECT"] = str(Path(args.project).expanduser().resolve())
     if args.add:
+        if find_project() is None:  # explicit terminal command: start a knowledge base right here
+            os.environ["PAPERKB_PROJECT"] = os.getcwd()
         import json
         import sys
 

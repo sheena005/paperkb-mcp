@@ -52,12 +52,28 @@ def main() -> None:
             assert ok
         calls = log.read_text().splitlines()
         assert calls[0].startswith("mcp|remove|paperkb|-s|local|")
-        assert calls[1].startswith("mcp|add|paperkb|-s|local|--|") and calls[1].endswith(f"|serve|--project|{proj}|")
-        assert calls[2].startswith("mcp|add|paperkb|--|") and calls[2].endswith(f"|serve|--project|{proj}|")
+        # No --project: the server finds the project from the folder the agent opened.
+        assert calls[1].startswith("mcp|add|paperkb|-s|local|--|") and calls[1].endswith("|serve|")
+        assert calls[2].startswith("mcp|add|paperkb|--|") and calls[2].endswith("|serve|") and "--project" not in calls[2]
+
+        # 3b. Folder linking: nearest .paperkb/ at or above the folder; none -> no knowledge base.
+        from paperkb.server import find_project
+
+        os.environ.pop("PAPERKB_PROJECT", None)
+        a_proj, other = t / "a", t / "b"
+        (a_proj / ".paperkb").mkdir(parents=True)
+        (a_proj / "src" / "deep").mkdir(parents=True)
+        other.mkdir()
+        assert find_project(a_proj / "src" / "deep") == a_proj.resolve()
+        assert find_project(other) is None
+        os.environ["PAPERKB_PROJECT"] = str(other)
+        assert find_project(a_proj) == other  # --project still overrides
+        os.environ.pop("PAPERKB_PROJECT")
 
         # 4. Full setup against the stand-ins, twice.
         ns = argparse.Namespace(project=str(proj), agent="auto", papers=None, no_model=True)
         assert cli.cmd_setup(ns) == 0 and cli.cmd_setup(ns) == 0
+        assert (proj / ".paperkb").is_dir()
     print("cli tests OK")
 
 

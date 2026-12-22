@@ -138,8 +138,10 @@ Download the file for your computer from the project's Releases page (`paperkb-w
 - Restart the agent in that project and ask: *"List the papers in the knowledge base."*
 
 Without the wizard: `paperkb setup --project <folder> --agent claude|agy|all --papers <pdf folder>`.
-`paperkb doctor` checks the install. Antigravity has one global MCP list, so it follows the last project
-you ran setup for; run setup again to switch. Claude Code registers per project.
+`paperkb doctor` checks the install. The server uses the project it is opened in: it looks for `.paperkb/` in the current folder and
+above it, so papers from one project never show up in another. Claude Code registers the tool for
+that project only; Antigravity lists it everywhere (it has one global MCP list) but it answers only in
+folders where you ran setup. Run setup once per project.
 
 Build it yourself: `pip install -e .[build]` then `python packaging/build_exe.py` (on the OS you want the
 file for; `.github/workflows/release.yml` builds Windows and Linux when you push a `v*` tag).
