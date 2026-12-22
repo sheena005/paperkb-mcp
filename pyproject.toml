@@ -14,9 +14,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["reportlab"]      # only to generate the synthetic test PDFs
+build = ["pyinstaller>=6"]  # only to build the downloadable executable
 
 [project.scripts]
 paperkb-mcp = "paperkb.server:main"
+paperkb = "paperkb.cli:main"
 
 [build-system]
 requires = ["hatchling"]

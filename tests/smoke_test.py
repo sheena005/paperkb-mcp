@@ -35,9 +35,11 @@ def payload(result) -> dict:
 
 
 async def main(project: str) -> int:
+    # PAPERKB_EXE=/path/to/paperkb tests the built executable instead of the source.
+    exe = os.environ.get("PAPERKB_EXE")
     params = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "paperkb.server", "--project", project],
+        command=exe or sys.executable,
+        args=["serve", "--project", project] if exe else ["-m", "paperkb.server", "--project", project],
         env={**os.environ},
     )
     async with stdio_client(params) as (read, write):
@@ -82,6 +84,30 @@ async def main(project: str) -> int:
             if off["search_mode"] == "hybrid":  # the cutoff needs embeddings
                 assert not off["results"], f"off-topic question returned {len(off['results'])} passages"
                 print("off-topic: 'how to make pizza dough' -> no passages (OK)")
+
+            # get_paper_brief: sections come straight from the index, with pages.
+            names = {t.name for t in tools.tools}
+            assert {"get_paper_brief", "check_against_papers"} <= names, names
+            brief = payload(await s.call_tool("get_paper_brief", {"paper_id": "leaf-disease-mobilenet"}))
+            by_type = {x["section_type"]: x for x in brief["sections"]}
+            assert "abstract" in by_type and by_type["limitations"]["pages"] == "p. 4", brief
+            assert "error" in payload(await s.call_tool("get_paper_brief", {"paper_id": "nope"}))
+            res = await s.read_resource("papers://leaf-disease-mobilenet/brief")
+            assert json.loads(res.contents[0].text)["paper_id"] == "leaf-disease-mobilenet"
+            print("brief: sections", sorted(by_type), "| resource OK")
+
+            # check_against_papers: a design that the limitations section speaks to.
+            chk = payload(await s.call_tool("check_against_papers", {
+                "description": "Deploying the MobileNetV2 leaf disease model on field images with complex backgrounds",
+                "code": "import torch\nmodel = mobilenet_v2()\nlr = 1e-3\n",
+            }))
+            hits = chk["may_support"] + chk["may_conflict"]
+            assert any(h["paper_id"] == "leaf-disease-mobilenet" and h["pages"] == "p. 4" for h in chk["may_conflict"]), chk
+            assert all(h["quote"] and h["pages"] and h["paper"] for h in hits)
+            print(f"check: {len(chk['may_support'])} may_support, {len(chk['may_conflict'])} may_conflict (p. 4 limitation flagged)")
+            offc = payload(await s.call_tool("check_against_papers", {"description": "how to make pizza dough"}))
+            if off["search_mode"] == "hybrid":
+                assert not offc["may_support"] and not offc["may_conflict"], offc
             return failures
 
 

@@ -1,0 +1,47 @@
+name: Build executables
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, asset: paperkb-linux, src: dist/paperkb }
+          - { os: windows-latest, asset: paperkb-windows.exe, src: dist/paperkb.exe }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m pip install -e ".[build]"
+      - name: Unit tests
+        run: python tests/test_cli.py
+        if: runner.os == 'Linux'  # the stand-in agents in this test are shell scripts
+      - run: python packaging/build_exe.py
+      - name: The built file starts and lists its five tools
+        shell: bash
+        run: |
+          ${{ matrix.src }} --version
+          mkdir demo
+          # doctor starts the server like an agent would and fails unless all five tools are listed
+          PAPERKB_DISABLE_EMBEDDINGS=1 ${{ matrix.src }} doctor --project demo
+      - run: cp "${{ matrix.src }}" "${{ matrix.asset }}"
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.asset }}", path: "${{ matrix.asset }}" }
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with: { files: files/* }

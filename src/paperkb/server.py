@@ -29,6 +29,8 @@ INSTRUCTIONS = """\
 Paper knowledge base for this project's reference papers.
 - Call list_papers to see what is loaded, add_papers to load PDFs.
 - Call search_papers before stating anything about what a paper says.
+- get_paper_brief gives one paper's abstract, method, results, limitations and future work with pages.
+- Before the student commits to a design or code choice, call check_against_papers.
 - Cite only what a tool returned: paper title and the pages field (e.g. "p. 4").
 - If search returns nothing relevant, say the papers don't cover it; never invent a citation.
 - Word conflicts as conditional: "Paper X found ... on <dataset/setting> (p. 6)", not "your code is wrong".
@@ -94,14 +96,54 @@ def search_papers(
         return kb().search(question, paper_ids=paper_ids, section=section, k=k)
 
 
-def main() -> None:
+@mcp.tool()
+def get_paper_brief(
+    paper_id: Annotated[str, Field(description="Paper id from list_papers.")],
+    passages_per_section: Annotated[int | None, Field(ge=1, le=5, description="Passages per section; default 1-2 depending on the section.")] = None,
+) -> dict:
+    """Read one paper's abstract, method, experiments, results, limitations, future work and conclusion, with pages.
+
+    Use this to summarise a paper (or as the base for comparing papers or listing
+    research gaps). Sections are read straight from the index, not searched.
+    Sections the PDF did not have are listed under `missing`.
+    """
+    with _lock:
+        return kb().brief(paper_id, passages_per_section)
+
+
+@mcp.resource("papers://{paper_id}/brief", mime_type="application/json")
+def paper_brief_resource(paper_id: str) -> dict:
+    """The same brief as get_paper_brief, for clients that attach resources."""
+    with _lock:
+        return kb().brief(paper_id)
+
+
+@mcp.tool()
+def check_against_papers(
+    description: Annotated[str, Field(description="The design choice, architecture or approach to check, in one or two sentences, including dataset and setting, e.g. 'Training a ResNet-50 from scratch on 1,500 leaf images'.")],
+    code: Annotated[str | None, Field(description="Optional code snippet that implements it. Imports, class names and hyperparameters are used to sharpen the search.")] = None,
+    paper_ids: Annotated[list[str] | None, Field(description="Only check against these paper ids.")] = None,
+    k: Annotated[int, Field(ge=1, le=8, description="Passages per search pass.")] = 5,
+) -> dict:
+    """Find evidence in the papers that may support or may conflict with the student's design or code.
+
+    Returns two lists, may_support and may_conflict. Each item has a verbatim quote,
+    paper, section, pages and a conditions_hint (datasets, sizes, settings the passage
+    mentions). The sort is a rough first pass; you decide. Word any concern as a
+    condition that compares the paper's setting with the student's, never as a verdict.
+    """
+    with _lock:
+        return kb().check(description, code, paper_ids, k)
+
+
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="paperkb-mcp", description=__doc__.splitlines()[0])
     parser.add_argument("--project", help="project folder that holds (or will hold) .paperkb/; default: current folder")
     parser.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
     parser.add_argument("--add", nargs="+", metavar="PATH",
                         help="index these PDFs or folders into the project, print a summary and exit "
                              "(for big folders that would time out inside an agent)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.project:
         os.environ["PAPERKB_PROJECT"] = str(Path(args.project).expanduser().resolve())
     if args.add:

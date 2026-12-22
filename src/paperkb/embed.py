@@ -9,11 +9,26 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
 DEFAULT_MODEL = os.environ.get("PAPERKB_EMBED_MODEL", "BAAI/bge-small-en-v1.5")
 
 # bge models work better when queries carry this prefix; passages carry none.
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
+
+
+def model_cache_dir() -> str:
+    """Where the model is kept. fastembed's default is the system temp folder, which
+    some systems empty on reboot (a 130 MB re-download), so use a stable per-user folder."""
+    if os.environ.get("PAPERKB_MODEL_DIR"):
+        return os.environ["PAPERKB_MODEL_DIR"]
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Caches"
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return str(base / "paperkb" / "models")
 
 
 class Embedder:
@@ -38,7 +53,7 @@ class Embedder:
         try:
             from fastembed import TextEmbedding
 
-            self._model = TextEmbedding(self.model_name)
+            self._model = TextEmbedding(self.model_name, cache_dir=model_cache_dir())
         except Exception as e:  # network, disk, missing package...
             self.error = f"embedding model could not load: {e.__class__.__name__}: {e}"
             # stdout is the MCP channel, so diagnostics go to stderr only.

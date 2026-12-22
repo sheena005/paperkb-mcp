@@ -8,7 +8,7 @@ The server never calls an LLM. It parses PDFs, indexes them on your machine and
 returns passages with paper, section and page. Your own model writes the answer,
 so the tool costs nothing per question and works with any model.
 
-**Status: v0.1 MVP.** Three tools: `add_papers`, `list_papers`, `search_papers`.
+**Status: v0.1 MVP.** Five tools: `add_papers`, `list_papers`, `search_papers`, `get_paper_brief`, `check_against_papers`.
 Next up: `get_paper_brief` and `check_against_papers` (see `PLAN.md`).
 
 ## How it works
@@ -124,6 +124,26 @@ and the knowledge base lives in `<project>/.paperkb/`.
 Then copy `AGENTS.md` into your project (as `CLAUDE.md` or `GEMINI.md` if your agent
 expects that name) and ask the agent: *"Add the PDFs in papers/ to the knowledge base."*
 
+## Install the executable (no Python needed)
+
+Download the file for your computer from the project's Releases page (`paperkb-windows.exe` or
+`paperkb-linux`), then run it once:
+
+- **Windows:** double-click it, or run `paperkb-windows.exe` in a terminal. **Linux:** `chmod +x paperkb-linux && ./paperkb-linux`.
+- It finds **Claude Code** (`claude`) and **Antigravity** (`agy`) on your computer, asks for your project
+  folder and (optionally) the folder with your PDFs, registers itself with each agent, writes the agent
+  rules (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md`) into the project, and downloads the search model once (about 130 MB).
+- Your own `CLAUDE.md` / `GEMINI.md` text is never overwritten; the rules go in a marked block that setup
+  updates on re-run.
+- Restart the agent in that project and ask: *"List the papers in the knowledge base."*
+
+Without the wizard: `paperkb setup --project <folder> --agent claude|agy|all --papers <pdf folder>`.
+`paperkb doctor` checks the install. Antigravity has one global MCP list, so it follows the last project
+you ran setup for; run setup again to switch. Claude Code registers per project.
+
+Build it yourself: `pip install -e .[build]` then `python packaging/build_exe.py` (on the OS you want the
+file for; `.github/workflows/release.yml` builds Windows and Linux when you push a `v*` tag).
+
 ## Tools
 
 | Tool | Input | Returns |
@@ -131,6 +151,8 @@ expects that name) and ask the agent: *"Add the PDFs in papers/ to the knowledge
 | `add_papers` | file paths or folders | per paper: id, title, year, pages, sections found, chunk count, parse warnings |
 | `list_papers` | none | id, title, year, sections, status (`indexed` or `keyword-only`) |
 | `search_papers` | question, optional `paper_ids`, `section`, `k` (1-10) | whole passages with paper, section, `pages` ("p. 4"), score, similarity, how it matched |
+| `get_paper_brief` | `paper_id`, optional `passages_per_section` | abstract, method, experiments, results, discussion, limitations, future work, conclusion with pages; sections not found listed under `missing`. Also resource `papers://<id>/brief` |
+| `check_against_papers` | `description`, optional `code`, `paper_ids`, `k` | `may_support` and `may_conflict` lists: verbatim `quote`, paper, section, pages, `conditions_hint` (datasets, sizes, settings found by regex). A first sort by section and cue words; the agent decides |
 
 Tool calls are safe to send in parallel (some agents, such as Antigravity, do).
 

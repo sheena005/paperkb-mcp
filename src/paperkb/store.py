@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import sqlite3
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -304,11 +305,12 @@ class KnowledgeBase:
         self,
         question: str,
         paper_ids: list[str] | None = None,
-        section: str | None = None,
+        section: str | list[str] | None = None,
         k: int = 5,
         max_chars: int | None = None,
     ) -> dict:
         k = max(1, min(k, 10))
+        sections = {section} if isinstance(section, str) else set(section or [])
         pool = max(50, k * 10)  # over-fetch so filters still leave enough hits
         kw = self._keyword_hits(question, pool)
         vec, sims = self._vector_hits(question, pool)
@@ -330,9 +332,9 @@ class KnowledgeBase:
                 continue
             if paper_ids and row["paper_id"] not in paper_ids:
                 continue
-            if section and row["section_type"] != section:
+            if sections and row["section_type"] not in sections:
                 continue
-            if not section and row["section_type"] in NON_CONTENT_SECTIONS:
+            if not sections and row["section_type"] in NON_CONTENT_SECTIONS:
                 continue
             # A keyword hit on a common word ("make", "model") in an unrelated passage.
             if sims and sims.get(cid, 0.0) < MIN_SIMILARITY:
@@ -365,4 +367,186 @@ class KnowledgeBase:
                 "No passages matched. Try other words, drop the section filter, or check list_papers. "
                 "Do not answer from memory as if the papers said it."
             )
+        return out
+
+    # ---------- brief ----------
+
+    # (section type, max chunks): the order a reader wants a paper in.
+    BRIEF_PLAN = [
+        ("abstract", 1), ("method", 2), ("experiments", 1), ("results", 2),
+        ("discussion", 1), ("limitations", 2), ("future_work", 1), ("conclusion", 1),
+    ]
+
+    def brief(self, paper_id: str, chunks_per_section: int | None = None) -> dict:
+        """Abstract, method, results, limitations, future work and conclusion of one
+        paper, read straight from the stored chunks (no search). Sections the parser
+        did not find are listed in `missing`, never filled in."""
+        p = self.db.execute("SELECT * FROM papers WHERE id = ?", (paper_id,)).fetchone()
+        if p is None:
+            ids = [r[0] for r in self.db.execute("SELECT id FROM papers ORDER BY id")]
+            return {"error": f"No paper with id '{paper_id}'.", "available_ids": ids}
+        out, missing = [], []
+        for stype, default_n in self.BRIEF_PLAN:
+            n = chunks_per_section or default_n
+            rows = self.db.execute(
+                "SELECT section_title, page_start, page_end, text FROM chunks"
+                " WHERE paper_id = ? AND section_type = ? ORDER BY id LIMIT ?",
+                (paper_id, stype, n),
+            ).fetchall()
+            if not rows:
+                missing.append(stype)
+                continue
+            total = self.db.execute(
+                "SELECT COUNT(*) FROM chunks WHERE paper_id = ? AND section_type = ?", (paper_id, stype)
+            ).fetchone()[0]
+            out.append({
+                "section_type": stype,
+                "section": rows[0]["section_title"],
+                "pages": _pages(rows[0]["page_start"], max(r["page_end"] for r in rows)),
+                "text": "\n\n".join(r["text"] for r in rows),
+                **({"truncated": f"showing {len(rows)} of {total} passages; use search_papers with section='{stype}' for the rest"}
+                   if total > len(rows) else {}),
+            })
+        res = {
+            "paper_id": paper_id, "title": p["title"], "authors": p["authors"] or None,
+            "year": p["year"], "pages": p["page_count"], "sections": out,
+        }
+        if missing:
+            res["missing"] = missing
+            res["note"] = ("These sections were not found in the PDF (many papers fold limitations into "
+                           "the discussion or conclusion). Use search_papers to look for them; do not guess.")
+        return res
+
+    # ---------- check against papers ----------
+
+    # Words that often introduce a negative or limiting finding.
+    CUES = re.compile(
+        r"\b(fails?|failed|drops?|dropped|degrad\w*|worse|poor(?:ly)?|struggles?|unable|cannot|can't|"
+        r"limitations?|only works?|does not generali[sz]e|overfit\w*|not robust|sensitive to|"
+        r"inferior|deteriorat\w*|unfortunately|suffers?|underperform\w*|lower than|falls? short)\b", re.I)
+    CONFLICT_SECTIONS = ["results", "experiments", "discussion", "limitations", "future_work"]
+
+    _SENT = re.compile(r"(?<=[.!?])\s+(?=[A-Z\[(])")
+    _SIZE = re.compile(
+        r"(?:(?:fewer|less|more) than |over |under |only |about |around |approximately |up to )?"
+        r"\d[\d,\.]*\s?[kKmM]?\+?\s+(?:images|samples|instances|examples|traces|cases|incidents|services|"
+        r"microservices|nodes|requests|users|records|logs|faults|failures|papers|parameters|epochs|GPUs|"
+        r"training (?:samples|examples|images))")
+    _SETTING = re.compile(
+        r"\b(?:learning rate|batch size|epochs?|dropout|threshold|window size|temperature|top-?k|"
+        r"hidden (?:size|dimension)|layers)\s*(?:=|of|was|is|to|:)?\s*\d[\d\.e\-]*", re.I)
+    _DATASET = re.compile(
+        r"\b([A-Z][\w\-]*(?:[ \-][A-Z0-9][\w\-]*)?)\s+(?:dataset|data set|benchmark|testbed|test bed)\b"
+        r"|\b(?:dataset|benchmark|testbed)s?\s+(?:called|named|such as|like|including)?\s*([A-Z][\w\-]+)")
+
+    @classmethod
+    def conditions_hint(cls, text: str) -> dict:
+        """Datasets, sizes and settings mentioned in a passage, found by regex.
+        Hints for the reader to compare with their own setup, not facts."""
+        ds = [a or b for a, b in cls._DATASET.findall(text)]
+        ds = [d for d in ds if d.lower() not in {"the", "this", "our", "a", "each", "and", "that", "such"}]
+        def uniq(xs):
+            seen, out = set(), []
+            for x in xs:
+                x = " ".join(x.split())
+                if x.lower() not in seen:
+                    seen.add(x.lower()); out.append(x)
+            return out[:5]
+        return {k: v for k, v in {
+            "datasets": uniq(ds),
+            "sizes": uniq(cls._SIZE.findall(text)),
+            "settings": uniq(cls._SETTING.findall(text)),
+        }.items() if v}
+
+    @staticmethod
+    def _terms(text: str) -> set[str]:
+        return {t.lower() for t in re.findall(r"[A-Za-z][A-Za-z0-9\-]{2,}", text)} - STOPWORDS
+
+    @classmethod
+    def best_quote(cls, passage: str, query_terms: set[str], max_chars: int = 600, prefer_cues: bool = False) -> str:
+        """The sentences of a passage that overlap the query most, verbatim apart from
+        PDF ligatures (fi, fl) being expanded. Non-adjacent sentences are joined with ' [...] '."""
+        passage = unicodedata.normalize("NFKC", passage)
+        sents = [x.strip() for x in cls._SENT.split(passage) if len(x.strip()) > 25]
+        if not sents:
+            return passage[:max_chars]
+        scored = []
+        for i, sn in enumerate(sents):
+            overlap = len(cls._terms(sn) & query_terms)
+            bonus = 0.0
+            if cls.CUES.search(sn) and overlap:
+                bonus = 3.0 if prefer_cues else 0.5
+            scored.append((overlap + bonus, i))
+        picked = sorted(i for _, i in sorted(scored, key=lambda t: (-t[0], t[1]))[:2])
+        quote, last = "", None
+        for i in picked:
+            quote += (" [...] " if last is not None and i != last + 1 else " " if quote else "") + sents[i]
+            last = i
+        return quote if len(quote) <= max_chars else quote[:max_chars].rsplit(" ", 1)[0] + " …"
+
+    @staticmethod
+    def _code_terms(code: str) -> str:
+        """Imports, class and function names, and hyperparameter assignments from a snippet."""
+        found = re.findall(r"^\s*(?:from|import)\s+([\w\.]+)", code, re.M)
+        found += re.findall(r"\b(?:class|def)\s+(\w+)", code)
+        found += [f"{a} {b}" for a, b in re.findall(r"\b(\w*(?:lr|rate|epoch|batch|size|dropout|layer|thresh|window|k)\w*)\s*[=:]\s*([\d\.e\-]+)", code, re.I)]
+        found += re.findall(r"\b(?:nn|torch|tf|keras|sklearn)\.([A-Z]\w+)", code)
+        seen, out = set(), []
+        for f in found:
+            if f.lower() not in seen:
+                seen.add(f.lower()); out.append(f)
+        return " ".join(out[:25])
+
+    def check(self, description: str, code: str | None = None, paper_ids: list[str] | None = None, k: int = 5) -> dict:
+        """Collect evidence from the papers about a design or code choice.
+
+        Two searches: one over every section, one over results / limitations /
+        discussion, where conflicts usually sit. Passages are sorted into
+        `may_support` and `may_conflict` by a simple rule (section + cue words),
+        which is a hint only: the calling model reads the quotes and decides.
+        """
+        extra = self._code_terms(code) if code else ""
+        query = f"{description} {extra}".strip()
+        qterms = self._terms(query)
+        broad = self.search(query, paper_ids=paper_ids, k=k)
+        focused = self.search(query, paper_ids=paper_ids, section=self.CONFLICT_SECTIONS, k=k)
+
+        seen: set[tuple] = set()
+        support: list[dict] = []
+        conflict: list[dict] = []
+        for r in broad["results"] + focused["results"]:
+            key = (r["paper_id"], r["pages"], r["section_type"], r["text"][:60])
+            if key in seen:
+                continue
+            seen.add(key)
+            # A sentence that both overlaps the question (2+ terms) and carries a cue word.
+            cue_sents = [x for x in self._SENT.split(unicodedata.normalize("NFKC", r["text"]))
+                         if self.CUES.search(x) and len(self._terms(x) & qterms) >= 2]
+            cues = sorted({m.group(0).lower() for x in cue_sents for m in self.CUES.finditer(x)})
+            conflicty = r["section_type"] in ("limitations", "future_work") or (
+                r["section_type"] in self.CONFLICT_SECTIONS and bool(cue_sents))
+            item = {
+                "paper_id": r["paper_id"], "paper": r["paper_title"], "year": r["year"],
+                "section": r["section"], "section_type": r["section_type"], "pages": r["pages"],
+                "quote": self.best_quote(r["text"], qterms, prefer_cues=conflicty),
+                "conditions_hint": self.conditions_hint(r["text"]),
+                **({"similarity": r["similarity"]} if "similarity" in r else {}),
+                **({"cue_words": cues[:6]} if conflicty and cues else {}),
+            }
+            (conflict if conflicty else support).append(item)
+
+        out = {
+            "checked": description,
+            "search_mode": broad["search_mode"],
+            "may_support": support,
+            "may_conflict": conflict,
+            "how_to_use": (
+                "These lists are a first sort by section and cue words, not a judgement. Read each quote, "
+                "compare its conditions_hint (dataset, size, settings) with the student's own setup, and word "
+                "any concern as a condition (\"Paper X found ... on <setting> (p. N); yours differs, so it may "
+                "not apply\"). Cite only paper and pages given here."
+            ),
+        }
+        if not support and not conflict:
+            out["note"] = "No passage in the loaded papers matched this. Say the papers don't cover it; do not answer from memory as if they did."
         return out

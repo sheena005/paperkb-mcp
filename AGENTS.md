@@ -20,4 +20,10 @@ Claude Code reads `CLAUDE.md`, Gemini CLI reads `GEMINI.md`. Copy or rename it t
    condition, not a verdict: "Paper X found accuracy drops to 71% on field images
    with complex backgrounds (p. 4). Your test set has plain backgrounds, so it may
    not apply." Quote the passage and let the student decide.
-6. When the student adds new PDFs to the papers folder, call `add_papers` on that folder.
+6. To summarise one paper, call `get_paper_brief` rather than many searches. If a section is
+   listed under `missing`, say the PDF had no such section; don't fill it in.
+7. Before the student commits to a design or writes code for it, call `check_against_papers`
+   with a one or two sentence description (add the code if there is some). Read every quote and
+   compare its `conditions_hint` (dataset, size, settings) with the student's setup. The
+   `may_conflict` list is a rough sort, so judge each quote yourself; word concerns per rule 5.
+8. When the student adds new PDFs to the papers folder, call `add_papers` on that folder.
